@@ -20,7 +20,9 @@ object ContestsRoutes {
           ZIO
             .serviceWithZIO[CodeforcesCache](_.get(id))
             .foldZIO(
-              e => ZIO.succeed(Response.status(Status.InternalServerError)),
+              e =>
+                ZIO.logError(s"Failed to load contest $id: ${e.getMessage}") *>
+                  ZIO.succeed(Response.status(Status.InternalServerError)),
               state => ZIO.succeed(Response.json(state.sorted.toJson)),
             )
         },

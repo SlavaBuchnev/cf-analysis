@@ -50,13 +50,15 @@ class CodeforcesCacheImpl(
 
   private def nowMillis: UIO[Long] = Clock.instant.map(_.toEpochMilli)
 
-  override def get(contestId: Int): Task[ContestState] = for {
-    now <- nowMillis
-    entry <- cache.get(contestId)
-    state <- entry.state.get
-    _ <- lastAccess.update(_ + (contestId -> now))
-    _ <- maybeRefresh(contestId, entry, now)
-  } yield state
+  override def get(contestId: Int): Task[ContestState] = ZIO.logAnnotate("contestId", contestId.toString) {
+    for {
+      now <- nowMillis
+      entry <- cache.get(contestId)
+      state <- entry.state.get
+      _ <- lastAccess.update(_ + (contestId -> now))
+      _ <- maybeRefresh(contestId, entry, now)
+    } yield state
+  }
 
   override def warmup: UIO[Unit] =
     ZIO.ifZIO(ZIO.succeed(warmupSet.isEmpty))(

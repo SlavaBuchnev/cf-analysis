@@ -22,7 +22,7 @@ jobs:
         run: sbt scalafmtCheckAll
 
       - name: Unit test
-        run: sbt test
+        run: sbt testFull
 
   documentation:
     needs: testing

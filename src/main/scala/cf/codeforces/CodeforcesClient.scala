@@ -88,20 +88,22 @@ class CodeforcesClient(
       params: Map[String, String],
   ): Task[String] =
     ZIO.suspend {
-      ZIO.clockWith(_.currentTime(java.util.concurrent.TimeUnit.SECONDS)).flatMap { time =>
-        val baseParams = params + ("time" -> time.toString)
-        val finalParams = baseParams ++ Map("apiSig" -> generateApiSig(method, baseParams), "apiKey" -> cfg.key)
+      ZIO.logAnnotate("cfMethod", method) {
+        ZIO.clockWith(_.currentTime(java.util.concurrent.TimeUnit.SECONDS)).flatMap { time =>
+          val baseParams = params + ("time" -> time.toString)
+          val finalParams = baseParams ++ Map("apiSig" -> generateApiSig(method, baseParams), "apiKey" -> cfg.key)
 
-        val uri = baseUri.addPath(method).withParams(finalParams)
-        val req = basicRequest.get(uri).readTimeout(httpCfg.requestTimeout).response(asStringAlways)
+          val uri = baseUri.addPath(method).withParams(finalParams)
+          val req = basicRequest.get(uri).readTimeout(httpCfg.requestTimeout).response(asStringAlways)
 
-        logRequest(method, uri, params) *>
-          backend
-            .send(req)
-            // сообщение исключения sttp содержит полный URI (apiKey/apiSig) — логируем только класс исключения,
-            // оригинальный throwable в cause не сохраняем, чтобы секреты не утекли через logErrorCause
-            .mapError(e => TransientCfError(s"$method failed: ${e.getClass.getSimpleName}"))
-            .flatMap(response => handleResponse(method, response.code, response.body))
+          logRequest(method, uri, params) *>
+            backend
+              .send(req)
+              // сообщение исключения sttp содержит полный URI (apiKey/apiSig) — логируем только класс исключения,
+              // оригинальный throwable в cause не сохраняем, чтобы секреты не утекли через logErrorCause
+              .mapError(e => TransientCfError(s"$method failed: ${e.getClass.getSimpleName}"))
+              .flatMap(response => handleResponse(method, response.code, response.body))
+        }
       }
     }
 
