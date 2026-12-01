@@ -14,7 +14,14 @@
 - **pureconfig-core** 0.17.10 — загрузка HOCON-конфигурации (секция `app` в `application.conf`)
 - **rezilience** 0.10.5 — rate limiter для запросов к Codeforces
 - **Micrometer** 1.17.1 + `micrometer-registry-prometheus` — метрики, endpoint `/metrics`
-- logback-classic 1.6.3 — логирование (конфиг `src/main/resources/logback.xml`)
+- logback-classic 1.6.3 + `zio-logging-slf4j2` 2.5.5 — логирование: ZIO-логгер мостом уходит в logback
+  (мост устанавливается в `Main.bootstrap`, аннотации `ZIO.logAnnotate` — как SLF4J key-value поля); конфиг
+  `src/main/resources/logback.xml` — JSON (logstash-encoder, композитный энкодер) во всех средах, компактная схема
+  полей: `timestamp`, `level`, `logger`, `thread`, `message` + key-value аннотаций (`requestId`, `contestId`, ...);
+  уровни: `cf` INFO, zio.http/io.netty WARN
+- logback — с access-логом HTTP: middleware в `cf.routes.HttpRoutes` (внешний слой) логирует каждый запрос как
+  `метод путь -> статус длительность` с аннотацией `requestId` (из заголовка `X-Request-Id` или сгенерированный)
+  и пробрасывает её во все логи цепочки; в кэше/клиенте — аннотации `contestId`/`cfMethod`
 - Тесты: **zio-test** + **scalamock-zio** 7.6.0
 - Плагины sbt: `sbt-native-packager` 1.12.0 (JavaAppPackaging + DockerPlugin) и `sbt-scalafmt` 2.6.1
   (алиас `lint` = `scalafmtCheckAll`, та же проверка гейтом в CI до тестов)
