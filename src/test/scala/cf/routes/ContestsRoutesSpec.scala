@@ -20,6 +20,7 @@ object ContestsRoutesSpec extends RoutesSpec[CodeforcesCache] {
     suite("ContestsRoutesSpec")(
       getContestTests,
       getSummaryTests,
+      getUserCardTests,
       unknownRouteTests,
     )
 
@@ -113,6 +114,41 @@ object ContestsRoutesSpec extends RoutesSpec[CodeforcesCache] {
         body <- bodyOf(response)
       } yield assertTrue(
         response.status == Status.InternalServerError,
+        body.contains("\"error\""),
+      )
+    },
+  )
+
+  private def getUserCardTests = suite("GET /api/contests/:id/users/:handle")(
+    testWithRoutes("returns 200 with participant card") { (cache, routes) =>
+      cache.get.expects(1).returnsZIO(ContestState.from(List(submission(id = 1L))))
+      for {
+        response <- runRoute(routes, get("/api/contests/1/users/user"))
+        body <- bodyOf(response)
+      } yield assertTrue(
+        response.status == Status.Ok,
+        body.contains("\"handle\":\"user\""),
+        body.contains("\"totalSubmissions\":1"),
+      )
+    },
+    testWithRoutes("returns 404 when participant has no submissions") { (cache, routes) =>
+      cache.get.expects(1).returnsZIO(ContestState.from(List(submission(id = 1L))))
+      for {
+        response <- runRoute(routes, get("/api/contests/1/users/ghost"))
+        body <- bodyOf(response)
+      } yield assertTrue(
+        response.status == Status.NotFound,
+        body.contains("\"error\""),
+        body.contains("ghost"),
+      )
+    },
+    testWithRoutes("returns 404 with error body when contest not found") { (cache, routes) =>
+      cache.get.expects(1).returns(ZIO.fail(ContestNotFoundError(1)))
+      for {
+        response <- runRoute(routes, get("/api/contests/1/users/user"))
+        body <- bodyOf(response)
+      } yield assertTrue(
+        response.status == Status.NotFound,
         body.contains("\"error\""),
       )
     },

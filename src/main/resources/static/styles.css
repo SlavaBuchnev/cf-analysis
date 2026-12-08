@@ -194,3 +194,12 @@ tr:hover td { background: #0f172a; }
     font-size: 0.75rem;
     font-weight: 400;
 }
+
+/* ---------- Карточка участника ---------- */
+
+a.mono { text-decoration: none; }
+a.mono:hover { text-decoration: underline; }
+
+.verdict-ok { color: #22c55e; }
+.verdict-fail { color: #ef4444; }
+.verdict-other { color: #94a3b8; }

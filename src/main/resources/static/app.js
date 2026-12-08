@@ -34,10 +34,14 @@ function cleanup() {
 function route() {
     cleanup()
     const hash = location.hash || '#/'
-    const m = hash.match(/^#\/contest\/(\d+)$/)
-    if (m) {
-        currentContestId = m[1]
-        loadContest(m[1], false)
+    const userMatch = hash.match(/^#\/contest\/(\d+)\/user\/([^/]+)$/)
+    const contestMatch = hash.match(/^#\/contest\/(\d+)$/)
+    if (userMatch) {
+        currentContestId = userMatch[1]
+        loadUserCard(userMatch[1], decodeURIComponent(userMatch[2]))
+    } else if (contestMatch) {
+        currentContestId = contestMatch[1]
+        loadContest(contestMatch[1], false)
     } else {
         renderHome()
     }
@@ -102,6 +106,108 @@ async function loadContest(id, silent) {
             refreshTimer = setTimeout(() => loadContest(id, true), REFRESH_INTERVAL_MS)
         }
     }
+}
+
+// ---------- Карточка участника ----------
+
+async function loadUserCard(id, handle) {
+    if (currentAbort) { try { currentAbort.abort() } catch (_) {} }
+    currentAbort = new AbortController()
+
+    app.innerHTML = `<div class="loading">Загрузка участника ${escapeHtml(handle)}...</div>`
+
+    try {
+        const res = await fetch(`/api/contests/${id}/users/${encodeURIComponent(handle)}`, { signal: currentAbort.signal })
+        if (res.status === 404) {
+            const err = await res.json().catch(() => null)
+            throw new NotFoundError((err && err.error) || `Участник ${handle} не найден`)
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const card = await res.json()
+        if (currentContestId !== id) return
+        renderUserCard(id, card)
+    } catch (e) {
+        if (e.name === 'AbortError') return
+        console.error('[CF] user card load failed:', e)
+        const message = e.name === 'NotFoundError' ? e.message : `Ошибка загрузки: ${e.message}`
+        app.innerHTML = `<div class="contest"><a href="#/contest/${id}" class="back">← К контесту</a>
+      <div class="error">${escapeHtml(message)}</div></div>`
+    } finally {
+        currentAbort = null
+    }
+}
+
+/** Секунды от старта контеста → "ч:мм:сс". */
+function formatClock(totalSeconds) {
+    const s = Math.max(0, Number(totalSeconds))
+    const h = Math.floor(s / 3600)
+    const m = Math.floor((s % 3600) / 60)
+    const sec = Math.floor(s % 60)
+    return `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
+}
+
+function verdictClass(v) {
+    if (v === 'OK') return 'verdict-ok'
+    if (v === 'SKIPPED' || v === 'TESTING') return 'verdict-other'
+    return 'verdict-fail'
+}
+
+function renderUserCard(id, card) {
+    const langsLine = Object.entries(card.languages || {})
+        .sort((a, b) => b[1] - a[1])
+        .map(([name, n]) => `${escapeHtml(name)} (${n})`)
+        .join(', ')
+    app.innerHTML = `
+    <div class="contest">
+      <a href="#/contest/${id}" class="back">← К контесту ${id}</a>
+      <h1>${escapeHtml(card.handle)}</h1>
+      <div class="stats">
+        <div class="stat"><div class="stat-label">Решено</div><div class="stat-value">${card.solved}</div></div>
+        <div class="stat"><div class="stat-label">Суммарный штраф</div><div class="stat-value">${card.totalPenalty != null ? card.totalPenalty.toFixed(1) : '—'}</div></div>
+        <div class="stat"><div class="stat-label">Любимый язык</div><div class="stat-value">${escapeHtml(card.favoriteLanguage)}</div></div>
+        <div class="stat"><div class="stat-label">Посылок</div><div class="stat-value">${card.totalSubmissions}</div></div>
+      </div>
+      <p class="muted">Языки: ${langsLine || '—'}</p>
+
+      <section>
+        <h2>Задачи</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>#</th><th>Название</th><th>Попыток</th><th>Решена</th><th>С 1-й попытки</th><th>Время</th><th>Штраф</th></tr></thead>
+            <tbody>
+              ${card.problems.map(p => `
+                <tr>
+                  <td class="mono">${escapeHtml(p.index)}</td>
+                  <td>${escapeHtml(p.name)}</td>
+                  <td>${p.attempts}</td>
+                  <td>${p.solved ? '<span class="verdict-ok">✓</span>' : '<span class="verdict-fail">✗</span>'}</td>
+                  <td>${p.solved && p.firstTry ? '✓' : '—'}</td>
+                  <td>${p.solveTimeSeconds != null ? formatClock(p.solveTimeSeconds) : '—'}</td>
+                  <td>${p.penalty != null ? p.penalty.toFixed(1) : '—'}</td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section>
+        <h2>Таймлайн посылок <span class="muted small">— всего ${card.timeline.length}</span></h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Время</th><th>Задача</th><th>Вердикт</th><th>Язык</th></tr></thead>
+            <tbody>
+              ${card.timeline.map(s => `
+                <tr>
+                  <td>${s.relativeTimeSeconds != null ? formatClock(s.relativeTimeSeconds) : '—'}</td>
+                  <td class="mono">${escapeHtml(s.problem.index)}</td>
+                  <td class="${verdictClass(s.verdict)}">${escapeHtml(s.verdict)}</td>
+                  <td>${escapeHtml(s.programmingLanguage)}</td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>`
 }
 
 // ---------- Представление сводки ----------
@@ -238,7 +344,8 @@ function renderContestData(id, summary, silent) {
               <thead><tr><th>#</th><th>Handle</th><th>Решено</th><th>Попыток</th><th>AC rate</th></tr></thead>
               <tbody>
                 ${topParticipants.map((p, i) => `
-                  <tr><td class="muted">${i + 1}</td><td class="mono">${escapeHtml(p.handle)}</td>
+                  <tr><td class="muted">${i + 1}</td>
+                  <td><a class="mono" href="#/contest/${id}/user/${encodeURIComponent(p.handle)}">${escapeHtml(p.handle)}</a></td>
                   <td>${p.solved}</td><td>${p.attempts}</td><td>${(p.rate * 100).toFixed(0)}%</td></tr>
                 `).join('')}
               </tbody>

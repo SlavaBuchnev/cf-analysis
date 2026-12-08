@@ -43,6 +43,13 @@ case class CfParty(
 ) derives JsonDecoder,
       JsonEncoder
 
+/** Фабрика [[CfParty]]: классификация типов участия. */
+object CfParty {
+
+  /** Типы участия с ограничением времени: только по посылкам таких участников считаются время решения и штраф. */
+  val TimedParticipantTypes: Set[String] = Set("CONTESTANT", "OUT_OF_COMPETITION", "VIRTUAL")
+}
+
 /** Участник Codeforces (один хендл из состава авторов посылки). */
 case class CfMember(handle: String) derives JsonDecoder, JsonEncoder
 
