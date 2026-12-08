@@ -6,14 +6,18 @@ import zio.{Cause, ZIO}
 
 import cf.codeforces.CodeforcesCache
 import cf.errors.ContestNotFoundError
-import cf.models.{ContestState, ContestSummary}
+import cf.models.{ContestState, ContestSummary, ParticipantCard, SubmissionsPage}
 
 /** Роуты для работы с данными контестов Codeforces.
   *
-  * Оба эндпоинта читают [[cf.models.ContestState]] из кэша: `GET /api/contests/{id}` отдаёт полный отсортированный дамп
-  * посылок, `GET /api/contests/{id}/summary` — готовую агрегированную сводку ([[cf.models.ContestSummary]] считается в
-  * памяти на лету, без обращений к Codeforces). Ошибки — в едином формате `{"error": ...}`: контест не найден → `404`,
-  * сбой кэша → `500` с записью причины в лог (`ZIO.logErrorCause`). CORS-middleware применяется на уровне `HttpRoutes`.
+  * Эндпоинты читают [[cf.models.ContestState]] из кэша: `GET /api/contests/{id}` — полный отсортированный дамп посылок
+  * (тяжёлый, оставлен для совместимости до полного перехода фронта на сводку; удаление — отдельным шагом),
+  * `GET /api/contests/{id}/summary` — готовая агрегированная сводка ([[cf.models.ContestSummary]] считается в памяти на
+  * лету, без обращений к Codeforces), `GET /api/contests/{id}/users/{handle}` — карточка участника
+  * ([[cf.models.ParticipantCard]], хендл сравнивается регистронезависимо), `GET /api/contests/{id}/submissions` —
+  * страница посылок с фильтрами и пагинацией (разбор и нормализация параметров — в [[cf.models.SubmissionsPage]]).
+  * Ошибки — в едином формате `{"error": ...}`: контест не найден → `404`, участник без посылок → `404`, сбой кэша →
+  * `500` с записью причины в лог (`ZIO.logErrorCause`). CORS-middleware применяется на уровне `HttpRoutes`.
   */
 object ContestsRoutes {
   private case class ErrorResponse(error: String) derives JsonEncoder
@@ -32,6 +36,24 @@ object ContestsRoutes {
           contestState(id).foldZIO(
             errorResponse(id),
             state => ZIO.succeed(Response.json(ContestSummary.from(id, state).toJson)),
+          )
+        },
+      Method.GET / "api" / "contests" / int("id") / "submissions" ->
+        handler { (id: Int, request: Request) =>
+          contestState(id).foldZIO(
+            errorResponse(id),
+            state => ZIO.succeed(Response.json(SubmissionsPage.from(state, request.url.queryParams).toJson)),
+          )
+        },
+      Method.GET / "api" / "contests" / int("id") / "users" / string("handle") ->
+        handler { (id: Int, handle: String, _: Request) =>
+          contestState(id).foldZIO(
+            errorResponse(id),
+            state =>
+              ParticipantCard.from(id, handle, state) match {
+                case Some(card) => ZIO.succeed(Response.json(card.toJson))
+                case None => ZIO.succeed(jsonError(Status.NotFound, s"Participant $handle not found in contest $id"))
+              },
           )
         },
     )

@@ -25,7 +25,9 @@
 - Тесты: **zio-test** + **scalamock-zio** 7.6.0
 - Плагины sbt: `sbt-native-packager` 1.12.0 (JavaAppPackaging + DockerPlugin) и `sbt-scalafmt` 2.6.1
   (алиас `lint` = `scalafmtCheckAll`, та же проверка гейтом в CI до тестов)
-- Фронтенд: статика в `src/main/resources/static` (без сборщика, Chart.js UMD лежит в репозитории)
+- Фронтенд: статика в `src/main/resources/static` (без сборщика, Chart.js UMD лежит в репозитории); SPA с
+  hash-навигацией и drill-down: `#/contest/{id}` — сводка, `#/contest/{id}/user/{handle}` — карточка участника,
+  `#/contest/{id}/language/{name}` и `#/contest/{id}/problem/{index}` — детальные виды с таблицей посылок и пейджером
 
 ## Структура кода
 
@@ -53,17 +55,23 @@
     warmup по `warmupContestIds`, `evictIdle`
 - `cf.configs` — кейс-классы конфигурации (`derives ConfigReader`) + `AppConfig`: приватный слой
   `loadOrThrow` и публичные проекции `*.project(...)` под каждую секцию
-- `cf.models` — модели API (`CfModels.scala`: `CfApiResponse`, `CfSubmission`, ...), `ContestState`
-  (`Map[id -> submission]`, upsert при merge, дедупликация),
-  `ContestEntry`, `ContestSummary` (DTO сводки + чистая агрегация из `ContestState`)
+- `cf.models` — модели API (`CfModels.scala`: `CfApiResponse`, `CfSubmission`, `CfParty.TimedParticipantTypes` —
+  типы участия с ограничением времени, ...), `ContestState` (`Map[id -> submission]`, upsert при merge,
+  дедупликация), `ContestEntry`, `ContestSummary` (DTO сводки + чистая агрегация из `ContestState`),
+  `ParticipantCard` (DTO карточки участника + чистая агрегация по хендлу, регистронезависимо),
+  `SubmissionsPage` (страница посылок `{total, items}`: разбор и нормализация query-параметров + чистая фильтрация и
+  offset-пагинация, регистронезависимо)
 - `cf.errors` — доменные ошибки приложения, sealed-иерархия от `AppError` (`cause` — `Option[Throwable]`):
   `TransientCfError` (транзиентный сбой к Codeforces — ретраится и размыкает circuit breaker),
   `ContestNotFoundError` (контест не существует / нет доступа менеджера → `404` в роутах), `ApiFailedError` (прочий
   FAILED-ответ API), `CfHttpError` (HTTP-ошибка с нераспознанным телом), `CfParseError` (невалидный JSON ответа),
   `CfPaginationError` (аномалия пагинации), `CircuitBreakerOpenError` (открытый circuit breaker); всё, что не
   `ContestNotFoundError`, роут мапит в `500`. Голых `RuntimeException` в main-коде нет
-- `cf.routes` — `ContestsRoutes` (`GET /api/contests/{id}` — дамп посылок, `GET /api/contests/{id}/summary` —
-  агрегированная сводка из кэша; ошибки единого формата `{"error": ...}` (приватный DTO `ErrorResponse`): 404 — контест
+- `cf.routes` — `ContestsRoutes` (`GET /api/contests/{id}` — дамп посылок (тяжёлый, на удаление после перехода фронта),
+  `GET /api/contests/{id}/summary` — агрегированная сводка из кэша, `GET /api/contests/{id}/users/{handle}` —
+  карточка участника из кэша (404, если у хендла нет посылок), `GET /api/contests/{id}/submissions` — страница
+  посылок: `from`/`count`/`sort` + фильтры `handle`/`verdict`/`language`/`problem` (разбор — в `SubmissionsPage`);
+  ошибки единого формата `{"error": ...}` (приватный DTO `ErrorResponse`): 404 — контест
   не найден, 500 — сбой с `ZIO.logErrorCause`), `MetricsRoutes` (`GET /metrics`),
   `HealthRoutes` (`GET /ping`), `StaticRoutes` (отдача SPA из classpath, защита от path traversal,
   fallback на index.html), `HttpRoutes` — агрегация всех роутов в один `Routes[Any, Response]`,

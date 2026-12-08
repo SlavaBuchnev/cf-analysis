@@ -56,9 +56,6 @@ final case class ParticipantSummary(handle: String, solved: Int, attempts: Int) 
 /** Фабрика сводки: агрегация списка посылок состояния. */
 object ContestSummary {
 
-  /** Участники с ограничением времени — только по их посылкам считаются время решения и штраф. */
-  private val TimedParticipantTypes = Set("CONTESTANT", "OUT_OF_COMPETITION", "VIRTUAL")
-
   /** Построить сводку из состояния контеста (чистое вычисление в памяти). */
   def from(contestId: Int, state: ContestState): ContestSummary = {
     val submissions = state.sorted
@@ -109,7 +106,7 @@ object ContestSummary {
         // Время/штраф — только по решившим и только с учётом ограничения времени (как в MetricsCollector)
         val solveSamples = solvedAuthors.flatMap { case (_, authorSubs) =>
           val timed = authorSubs
-            .filter(s => TimedParticipantTypes.contains(s.author.participantType))
+            .filter(s => CfParty.TimedParticipantTypes.contains(s.author.participantType))
             .sortBy(_.id)
           val (rejected, accepted) = timed.span(_.verdict != "OK")
           accepted.headOption.map { ok =>
