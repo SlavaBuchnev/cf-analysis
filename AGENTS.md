@@ -25,7 +25,9 @@
 - Тесты: **zio-test** + **scalamock-zio** 7.6.0
 - Плагины sbt: `sbt-native-packager` 1.12.0 (JavaAppPackaging + DockerPlugin) и `sbt-scalafmt` 2.6.1
   (алиас `lint` = `scalafmtCheckAll`, та же проверка гейтом в CI до тестов)
-- Фронтенд: статика в `src/main/resources/static` (без сборщика, Chart.js UMD лежит в репозитории)
+- Фронтенд: статика в `src/main/resources/static` (без сборщика, Chart.js UMD лежит в репозитории); SPA с
+  hash-навигацией и drill-down: `#/contest/{id}` — сводка, `#/contest/{id}/user/{handle}` — карточка участника,
+  `#/contest/{id}/language/{name}` и `#/contest/{id}/problem/{index}` — детальные виды с таблицей посылок и пейджером
 
 ## Структура кода
 

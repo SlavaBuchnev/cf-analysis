@@ -8,6 +8,7 @@ let currentAbort = null
 let currentChart = null
 let currentLanguageChart = null
 let currentContestId = null
+let currentView = null
 let lastSubmissionCount = null
 
 /** Ошибка «контест не найден» (HTTP 404 от API): показываем осмысленное сообщение вместо общей ошибки загрузки. */
@@ -28,6 +29,7 @@ function cleanup() {
     if (currentAbort) { try { currentAbort.abort() } catch (_) {} currentAbort = null }
     destroyCharts()
     currentContestId = null
+    currentView = null
     lastSubmissionCount = null
 }
 
@@ -35,14 +37,27 @@ function route() {
     cleanup()
     const hash = location.hash || '#/'
     const userMatch = hash.match(/^#\/contest\/(\d+)\/user\/([^/]+)$/)
+    const langMatch = hash.match(/^#\/contest\/(\d+)\/language\/(.+)$/)
+    const problemMatch = hash.match(/^#\/contest\/(\d+)\/problem\/([^/]+)$/)
     const contestMatch = hash.match(/^#\/contest\/(\d+)$/)
     if (userMatch) {
+        currentView = 'user'
         currentContestId = userMatch[1]
         loadUserCard(userMatch[1], decodeURIComponent(userMatch[2]))
+    } else if (langMatch) {
+        currentView = 'language'
+        currentContestId = langMatch[1]
+        loadLanguageView(langMatch[1], decodeURIComponent(langMatch[2]))
+    } else if (problemMatch) {
+        currentView = 'problem'
+        currentContestId = problemMatch[1]
+        loadProblemView(problemMatch[1], decodeURIComponent(problemMatch[2]))
     } else if (contestMatch) {
+        currentView = 'contest'
         currentContestId = contestMatch[1]
         loadContest(contestMatch[1], false)
     } else {
+        currentView = 'home'
         renderHome()
     }
 }
@@ -86,7 +101,7 @@ async function loadContest(id, silent) {
         const summary = await res.json()
         console.log(`[CF] parsed JSON: totalSubmissions=${summary?.totalSubmissions}`)
 
-        if (currentContestId !== id) { console.log('[CF] contest changed, skip render'); return }
+        if (currentView !== 'contest' || currentContestId !== id) { console.log('[CF] view changed, skip render'); return }
         if (silent && lastSubmissionCount === summary.totalSubmissions) { console.log('[CF] silent: no changes'); return }
 
         console.log('[CF] calling renderContestData')
@@ -102,7 +117,7 @@ async function loadContest(id, silent) {
         }
     } finally {
         currentAbort = null
-        if (currentContestId === id) {
+        if (currentView === 'contest' && currentContestId === id) {
             refreshTimer = setTimeout(() => loadContest(id, true), REFRESH_INTERVAL_MS)
         }
     }
@@ -124,7 +139,7 @@ async function loadUserCard(id, handle) {
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const card = await res.json()
-        if (currentContestId !== id) return
+        if (currentView !== 'user' || currentContestId !== id) return
         renderUserCard(id, card)
     } catch (e) {
         if (e.name === 'AbortError') return
@@ -208,6 +223,191 @@ function renderUserCard(id, card) {
         </div>
       </section>
     </div>`
+}
+
+// ---------- Детальные виды: язык и задача (drill-down) ----------
+
+/** fetch + разбор JSON с маппингом 404 в NotFoundError (тело ошибки — {"error": ...}). currentAbort может быть уже
+  * сброшен (пейджер дёргает ручку после завершения загрузки вида) — тогда запрос идёт без сигнала. */
+async function fetchJson(url, notFoundMessage) {
+    const res = await fetch(url, { signal: currentAbort ? currentAbort.signal : undefined })
+    if (res.status === 404) {
+        const err = await res.json().catch(() => null)
+        throw new NotFoundError((err && err.error) || notFoundMessage)
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    return res.json()
+}
+
+/** Ошибка внутри контейнера посылок (AbortError при уходе со страницы игнорируем). */
+function pagerError(container, e) {
+    if (e.name === 'AbortError') return
+    container.innerHTML = `<div class="error">${escapeHtml(e.message)}</div>`
+}
+
+function detailError(id, e) {
+    if (e.name === 'AbortError') return
+    console.error('[CF] detail view failed:', e)
+    const message = e.name === 'NotFoundError' ? e.message : `Ошибка загрузки: ${e.message}`
+    app.innerHTML = `<div class="contest"><a href="#/contest/${id}" class="back">← К контесту</a>
+  <div class="error">${escapeHtml(message)}</div></div>`
+}
+
+async function loadLanguageView(id, name) {
+    if (currentAbort) { try { currentAbort.abort() } catch (_) {} }
+    currentAbort = new AbortController()
+    app.innerHTML = `<div class="loading">Загрузка языка ${escapeHtml(name)}...</div>`
+    try {
+        const summary = await fetchJson(`/api/contests/${id}/summary`, `Контест ${id} не найден`)
+        if (currentView !== 'language' || currentContestId !== id) return
+        const lang = (summary.languages || []).find(l => l.name.toLowerCase() === name.toLowerCase())
+        if (!lang) {
+            app.innerHTML = `<div class="contest"><a href="#/contest/${id}" class="back">← К контесту ${id}</a>
+          <div class="error">Язык «${escapeHtml(name)}» не встречается в контесте ${id}</div></div>`
+            return
+        }
+        renderLanguageView(id, lang)
+        const container = document.getElementById('subs-container')
+        renderSubmissionsPager(container, `/api/contests/${id}/submissions?language=${encodeURIComponent(lang.name)}`, 0)
+            .catch(e => pagerError(container, e))
+    } catch (e) {
+        detailError(id, e)
+    } finally {
+        currentAbort = null
+    }
+}
+
+function renderLanguageView(id, lang) {
+    const v = langView(lang)
+    const verdictsLine = Object.entries(lang.verdicts || {})
+        .sort((a, b) => b[1] - a[1])
+        .map(([verdict, n]) => `<span class="${verdictClass(verdict)}">${escapeHtml(verdict)}</span>: ${n}`)
+        .join(' · ')
+    app.innerHTML = `
+    <div class="contest">
+      <a href="#/contest/${id}" class="back">← К контесту ${id}</a>
+      <h1>Язык: ${escapeHtml(lang.name)}</h1>
+      <div class="stats">
+        <div class="stat"><div class="stat-label">Посылок</div><div class="stat-value">${v.total}</div></div>
+        <div class="stat"><div class="stat-label">Принято</div><div class="stat-value">${v.ok}</div></div>
+        <div class="stat"><div class="stat-label">AC rate</div><div class="stat-value">${(v.acceptRate * 100).toFixed(1)}%</div></div>
+        <div class="stat"><div class="stat-label">Ср. время</div><div class="stat-value">${v.avgTimeMs != null ? Math.round(v.avgTimeMs) + ' мс' : '—'}</div></div>
+        <div class="stat"><div class="stat-label">Ср. память</div><div class="stat-value">${v.avgMemKb != null ? Math.round(v.avgMemKb) + ' КБ' : '—'}</div></div>
+      </div>
+      <p class="muted">${verdictsLine}</p>
+      <section>
+        <h2>Посылки на ${escapeHtml(lang.name)}</h2>
+        <div id="subs-container"><div class="loading">Загрузка посылок...</div></div>
+      </section>
+    </div>`
+}
+
+async function loadProblemView(id, index) {
+    if (currentAbort) { try { currentAbort.abort() } catch (_) {} }
+    currentAbort = new AbortController()
+    app.innerHTML = `<div class="loading">Загрузка задачи ${escapeHtml(index)}...</div>`
+    try {
+        const summary = await fetchJson(`/api/contests/${id}/summary`, `Контест ${id} не найден`)
+        if (currentView !== 'problem' || currentContestId !== id) return
+        const problem = (summary.problems || []).find(p => p.index.toLowerCase() === index.toLowerCase())
+        if (!problem) {
+            app.innerHTML = `<div class="contest"><a href="#/contest/${id}" class="back">← К контесту ${id}</a>
+          <div class="error">Задача «${escapeHtml(index)}» не найдена в контесте ${id}</div></div>`
+            return
+        }
+        // Решившие — из OK-посылок по задаче (дедупликация по первому автору); лимит 1000 — максимум ручки
+        const solvedPage = await fetchJson(
+            `/api/contests/${id}/submissions?problem=${encodeURIComponent(problem.index)}&verdict=OK&count=1000&sort=asc`,
+            `Контест ${id} не найден`,
+        )
+        if (currentView !== 'problem' || currentContestId !== id) return
+        renderProblemView(id, problem, solvedPage.items)
+        const container = document.getElementById('subs-container')
+        renderSubmissionsPager(container, `/api/contests/${id}/submissions?problem=${encodeURIComponent(problem.index)}`, 0)
+            .catch(e => pagerError(container, e))
+    } catch (e) {
+        detailError(id, e)
+    } finally {
+        currentAbort = null
+    }
+}
+
+function renderProblemView(id, problem, okSubmissions) {
+    const solveRate = problem.attempts > 0 ? (problem.solved / problem.attempts * 100).toFixed(1) : '0.0'
+    const solvers = []
+    const seen = new Set()
+    for (const s of okSubmissions) {
+        const handle = s.author.members.length > 0 ? s.author.members[0].handle : 'unknown'
+        const key = handle.toLowerCase()
+        if (!seen.has(key)) { seen.add(key); solvers.push(handle) }
+    }
+    app.innerHTML = `
+    <div class="contest">
+      <a href="#/contest/${id}" class="back">← К контесту ${id}</a>
+      <h1>Задача ${escapeHtml(problem.index)} <span class="muted small">${escapeHtml(problem.name)}</span></h1>
+      <div class="stats">
+        <div class="stat"><div class="stat-label">Рейтинг</div><div class="stat-value">${problem.rating != null ? problem.rating : '—'}</div></div>
+        <div class="stat"><div class="stat-label">Попыток</div><div class="stat-value">${problem.attempts}</div></div>
+        <div class="stat"><div class="stat-label">Решили</div><div class="stat-value">${problem.solved}</div></div>
+        <div class="stat"><div class="stat-label">Solve rate</div><div class="stat-value">${solveRate}%</div></div>
+        <div class="stat"><div class="stat-label">С 1-й попытки</div><div class="stat-value">${(problem.firstTryPercent * 100).toFixed(0)}%</div></div>
+        <div class="stat"><div class="stat-label">Ср. время</div><div class="stat-value">${problem.avgSolveTimeSeconds != null ? formatClock(Math.round(problem.avgSolveTimeSeconds)) : '—'}</div></div>
+        <div class="stat"><div class="stat-label">Медиана времени</div><div class="stat-value">${problem.medianSolveTimeSeconds != null ? formatClock(Math.round(problem.medianSolveTimeSeconds)) : '—'}</div></div>
+        <div class="stat"><div class="stat-label">Ср. штраф</div><div class="stat-value">${problem.avgPenalty != null ? problem.avgPenalty.toFixed(1) : '—'}</div></div>
+      </div>
+      <section>
+        <h2>Решившие <span class="muted small">— ${solvers.length}</span></h2>
+        <p>${solvers.map(h => `<a class="mono" href="#/contest/${id}/user/${encodeURIComponent(h)}">${escapeHtml(h)}</a>`).join(', ') || '<span class="muted">пока никто</span>'}</p>
+      </section>
+      <section>
+        <h2>Посылки по задаче</h2>
+        <div id="subs-container"><div class="loading">Загрузка посылок...</div></div>
+      </section>
+    </div>`
+}
+
+// ---------- Таблица посылок с пейджером (общая для детальных видов) ----------
+
+const PAGE_SIZE = 50
+
+function authorLinks(author) {
+    const members = (author && author.members) || []
+    if (members.length === 0) return '<span class="muted">unknown</span>'
+    return members
+        .map(m => `<a class="mono" href="#/contest/${currentContestId}/user/${encodeURIComponent(m.handle)}">${escapeHtml(m.handle)}</a>`)
+        .join(', ')
+}
+
+function submissionsTableHtml(items) {
+    if (items.length === 0) return '<p class="muted">Посылок не найдено.</p>'
+    return `<table>
+      <thead><tr><th>Время</th><th>Участник</th><th>Задача</th><th>Вердикт</th><th>Язык</th></tr></thead>
+      <tbody>${items.map(s => `
+        <tr>
+          <td>${s.relativeTimeSeconds != null ? formatClock(s.relativeTimeSeconds) : '—'}</td>
+          <td>${authorLinks(s.author)}</td>
+          <td class="mono">${escapeHtml(s.problem.index)}</td>
+          <td class="${verdictClass(s.verdict)}">${escapeHtml(s.verdict)}</td>
+          <td>${escapeHtml(s.programmingLanguage)}</td>
+        </tr>`).join('')}
+      </tbody></table>`
+}
+
+/** Страница посылок по baseUrl (с фильтром) + пейджер; перерисовывает только свой контейнер. */
+async function renderSubmissionsPager(container, baseUrl, page) {
+    const data = await fetchJson(`${baseUrl}&from=${page * PAGE_SIZE}&count=${PAGE_SIZE}`, 'Не найдено')
+    const pages = Math.max(1, Math.ceil(data.total / PAGE_SIZE))
+    container.innerHTML = `
+      <p class="muted small">Всего: ${data.total} · страница ${page + 1} из ${pages}</p>
+      <div class="table-wrap">${submissionsTableHtml(data.items)}</div>
+      ${pages > 1 ? `<div class="pager">
+        <button ${page === 0 ? 'disabled' : ''} data-page="${page - 1}">← Назад</button>
+        <button ${page >= pages - 1 ? 'disabled' : ''} data-page="${page + 1}">Вперёд →</button>
+      </div>` : ''}`
+    container.querySelectorAll('.pager button').forEach(btn =>
+        btn.addEventListener('click', () =>
+            renderSubmissionsPager(container, baseUrl, Number(btn.dataset.page))
+                .catch(e => pagerError(container, e))))
 }
 
 // ---------- Представление сводки ----------
@@ -319,7 +519,7 @@ function renderContestData(id, summary, silent) {
               <tbody>
                 ${langs.map(l => `
                   <tr>
-                    <td class="lang-name">${escapeHtml(l.name)}</td>
+                    <td class="lang-name"><a href="#/contest/${id}/language/${encodeURIComponent(l.name)}">${escapeHtml(l.name)}</a></td>
                     <td class="num">${l.total}</td>
                     <td class="num">${l.ok}</td>
                     <td class="num ${rateClass(l.acceptRate)}">${(l.acceptRate * 100).toFixed(1)}%</td>
@@ -360,7 +560,7 @@ function renderContestData(id, summary, silent) {
               <thead><tr><th>#</th><th>Название</th><th>Rating</th><th>Попыток</th><th>Решено</th><th>Solve rate</th></tr></thead>
               <tbody>
                 ${problems.map(p => `
-                  <tr><td class="mono">${escapeHtml(p.index)}</td><td>${escapeHtml(p.name)}</td>
+                  <tr><td class="mono"><a href="#/contest/${id}/problem/${encodeURIComponent(p.index)}">${escapeHtml(p.index)}</a></td><td>${escapeHtml(p.name)}</td>
                   <td class="muted">${p.rating ?? '—'}</td><td>${p.attempts}</td>
                   <td>${p.solved}</td><td>${(p.attempts ? p.solved / p.attempts * 100 : 0).toFixed(1)}%</td></tr>
                 `).join('')}
@@ -423,6 +623,15 @@ function renderContestData(id, summary, silent) {
             options: {
                 indexAxis: 'y',
                 ...anim,
+                onClick: (evt, elements) => {
+                    if (elements.length > 0) {
+                        const lang = topLangs[elements[0].index]
+                        if (lang) location.hash = `#/contest/${id}/language/${encodeURIComponent(lang.name)}`
+                    }
+                },
+                onHover: (evt, elements) => {
+                    evt.native.target.style.cursor = elements.length > 0 ? 'pointer' : 'default'
+                },
                 plugins: {
                     legend: { position: 'bottom', labels: { color: '#cbd5e1', font: { size: 11 } } },
                     tooltip: {

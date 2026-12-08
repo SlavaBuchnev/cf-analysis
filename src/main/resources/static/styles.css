@@ -203,3 +203,27 @@ a.mono:hover { text-decoration: underline; }
 .verdict-ok { color: #22c55e; }
 .verdict-fail { color: #ef4444; }
 .verdict-other { color: #94a3b8; }
+
+/* ---------- Drill-down: пейджер и ссылки в таблицах ---------- */
+
+td a { color: #38bdf8; text-decoration: none; }
+td a:hover { text-decoration: underline; }
+
+.pager {
+    display: flex;
+    gap: 0.5rem;
+    margin-top: 1rem;
+}
+
+.pager button {
+    padding: 0.5rem 1rem;
+    border-radius: 8px;
+    border: 1px solid #334155;
+    background: #1e293b;
+    color: #e2e8f0;
+    cursor: pointer;
+    font-size: 0.875rem;
+}
+
+.pager button:hover:not(:disabled) { border-color: #38bdf8; }
+.pager button:disabled { opacity: 0.4; cursor: default; }
