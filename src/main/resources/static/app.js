@@ -10,6 +10,14 @@ let currentLanguageChart = null
 let currentContestId = null
 let lastSubmissionCount = null
 
+/** Ошибка «контест не найден» (HTTP 404 от API): показываем осмысленное сообщение вместо общей ошибки загрузки. */
+class NotFoundError extends Error {
+    constructor(message) {
+        super(message)
+        this.name = 'NotFoundError'
+    }
+}
+
 function destroyCharts() {
     if (currentChart)         { try { currentChart.destroy() }         catch (_) {} currentChart = null }
     if (currentLanguageChart) { try { currentLanguageChart.destroy() } catch (_) {} currentLanguageChart = null }
@@ -63,25 +71,30 @@ async function loadContest(id, silent) {
     if (!silent) app.innerHTML = `<div class="loading">Загрузка контеста ${id}...</div>`
 
     try {
-        console.log(`[CF] fetch /api/contests/${id} silent=${silent}`)
-        const res = await fetch(`/api/contests/${id}`, { signal: currentAbort.signal })
+        console.log(`[CF] fetch /api/contests/${id}/summary silent=${silent}`)
+        const res = await fetch(`/api/contests/${id}/summary`, { signal: currentAbort.signal })
         console.log(`[CF] response ${res.status}`)
+        if (res.status === 404) {
+            const err = await res.json().catch(() => null)
+            throw new NotFoundError((err && err.error) || `Контест ${id} не найден`)
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        const submissions = await res.json()
-        console.log(`[CF] parsed JSON: len=${submissions?.length}, isArray=${Array.isArray(submissions)}`)
+        const summary = await res.json()
+        console.log(`[CF] parsed JSON: totalSubmissions=${summary?.totalSubmissions}`)
 
         if (currentContestId !== id) { console.log('[CF] contest changed, skip render'); return }
-        if (silent && lastSubmissionCount === submissions.length) { console.log('[CF] silent: no changes'); return }
+        if (silent && lastSubmissionCount === summary.totalSubmissions) { console.log('[CF] silent: no changes'); return }
 
         console.log('[CF] calling renderContestData')
-        renderContestData(id, submissions, silent)
+        renderContestData(id, summary, silent)
         console.log('[CF] renderContestData done')
     } catch (e) {
         if (e.name === 'AbortError') return
         console.error('[CF] load failed:', e)
         if (!silent) {
+            const message = e.name === 'NotFoundError' ? e.message : `Ошибка загрузки: ${e.message}`
             app.innerHTML = `<div class="contest"><a href="#/" class="back">← Назад</a>
-        <div class="error">Ошибка загрузки: ${e.message}</div></div>`
+        <div class="error">${escapeHtml(message)}</div></div>`
         }
     } finally {
         currentAbort = null
@@ -91,94 +104,30 @@ async function loadContest(id, silent) {
     }
 }
 
-// ---------- Агрегации ----------
+// ---------- Представление сводки ----------
 
-function aggregateVerdicts(subs) {
-    const m = {}
-    for (const s of subs) {
-        const v = s.verdict || 'UNKNOWN'
-        m[v] = (m[v] || 0) + 1
+/** Детали по языку для таблицы и графика: бакеты вердиктов раскладываются из готовой сводки (агрегация — на сервере). */
+function langView(l) {
+    const v = l.verdicts || {}
+    const ok  = v['OK']                  || 0
+    const wa  = v['WRONG_ANSWER']        || 0
+    const tle = v['TIME_LIMIT_EXCEEDED'] || 0
+    const re  = v['RUNTIME_ERROR']       || 0
+    const ce  = v['COMPILATION_ERROR']   || 0
+    const other = l.total - ok - wa - tle - re - ce
+    return {
+        name: l.name, total: l.total, ok, wa, tle, re, ce, other,
+        acceptRate: l.total > 0 ? ok / l.total : 0,
+        avgTimeMs: l.avgTimeMs, avgMemKb: l.avgMemKb,
     }
-    return m
 }
 
-function aggregateProblems(subs) {
-    const m = {}
-    for (const s of subs) {
-        if (!s.problem || !s.problem.index) continue
-        const idx = s.problem.index
-        if (!m[idx]) m[idx] = { name: s.problem.name || '—', rating: s.problem.rating, attempts: 0, solved: 0 }
-        m[idx].attempts++
-        if (s.verdict === 'OK') m[idx].solved++
+/** AC rate участника — из готовых solved/attempts сводки. */
+function participantView(p) {
+    return {
+        handle: p.handle, solved: p.solved, attempts: p.attempts,
+        rate: p.attempts > 0 ? p.solved / p.attempts : 0,
     }
-    return m
-}
-
-/**
- * Расширенная агрегация по языкам:
- * для каждого языка собираем общее число посылок, распределение по вердиктам,
- * среднее время работы и среднее потребление памяти.
- */
-function aggregateLanguages(subs) {
-    const map = {}
-    for (const s of subs) {
-        const lang = s.programmingLanguage || 'Неизвестно'
-        if (!map[lang]) {
-            map[lang] = {
-                total: 0,
-                verdicts: {},
-                timeSum: 0, timeCount: 0,
-                memSum: 0,  memCount: 0,
-                solved: new Set(),
-            }
-        }
-        const e = map[lang]
-        e.total++
-        const v = s.verdict || 'UNKNOWN'
-        e.verdicts[v] = (e.verdicts[v] || 0) + 1
-        if (typeof s.timeConsumedMillis   === 'number') { e.timeSum += s.timeConsumedMillis; e.timeCount++ }
-        if (typeof s.memoryConsumedBytes  === 'number') { e.memSum  += s.memoryConsumedBytes; e.memCount++ }
-        if (s.verdict === 'OK' && s.problem?.index) e.solved.add(s.problem.index)
-    }
-    return Object.entries(map)
-        .map(([name, e]) => {
-            const v = e.verdicts
-            const ok  = v['OK']                     || 0
-            const wa  = v['WRONG_ANSWER']           || 0
-            const tle = v['TIME_LIMIT_EXCEEDED']    || 0
-            const re  = v['RUNTIME_ERROR']          || 0
-            const ce  = v['COMPILATION_ERROR']      || 0
-            const other = e.total - ok - wa - tle - re - ce
-            return {
-                name,
-                total: e.total,
-                ok, wa, tle, re, ce, other,
-                acceptRate: e.total > 0 ? ok / e.total : 0,
-                avgTimeMs: e.timeCount > 0 ? e.timeSum / e.timeCount : null,
-                avgMemKb:  e.memCount  > 0 ? e.memSum  / e.memCount / 1024 : null,
-                solvedCount: e.solved.size,
-            }
-        })
-        .sort((a, b) => b.total - a.total)
-}
-
-function aggregateParticipants(subs) {
-    const map = new Map()
-    for (const s of subs) {
-        for (const m of (s.author?.members ?? [])) {
-            if (!m || !m.handle) continue
-            if (!map.has(m.handle)) map.set(m.handle, { solved: new Set(), attempts: 0 })
-            const e = map.get(m.handle)
-            e.attempts++
-            if (s.verdict === 'OK' && s.problem?.index) e.solved.add(s.problem.index)
-        }
-    }
-    return Array.from(map.entries())
-        .map(([handle, v]) => ({
-            handle, solved: v.solved.size, attempts: v.attempts,
-            rate: v.attempts > 0 ? v.solved.size / v.attempts : 0,
-        }))
-        .sort((a, b) => b.solved - a.solved || a.attempts - b.attempts)
 }
 
 function rateClass(rate) {
@@ -189,27 +138,27 @@ function rateClass(rate) {
 
 // ---------- Рендер ----------
 
-function renderContestData(id, submissions, silent) {
+function renderContestData(id, summary, silent) {
     console.log('[CF] renderContestData start')
     const scrollY = silent ? window.scrollY : 0
-    lastSubmissionCount = submissions.length
+    lastSubmissionCount = summary.totalSubmissions
     destroyCharts()
 
     let verdicts, problems, langs, participants
     try {
-        verdicts     = aggregateVerdicts(submissions)
-        problems     = aggregateProblems(submissions)
-        langs        = aggregateLanguages(submissions)
-        participants = aggregateParticipants(submissions)
-        console.log('[CF] aggregations OK')
+        verdicts     = summary.byVerdict || {}
+        problems     = summary.problems || []
+        langs        = (summary.languages || []).map(langView)
+        participants = (summary.participants || []).map(participantView)
+        console.log('[CF] view models OK')
     } catch (e) {
-        console.error('[CF] aggregation failed:', e)
-        app.innerHTML = `<div class="error">Ошибка агрегации: ${e.message}</div>`
+        console.error('[CF] view models failed:', e)
+        app.innerHTML = `<div class="error">Ошибка отрисовки: ${e.message}</div>`
         return
     }
 
-    const accepted = verdicts['OK'] || 0
-    const acceptRate = submissions.length ? ((accepted / submissions.length) * 100).toFixed(1) : '0.0'
+    const accepted = summary.accepted
+    const acceptRate = (summary.acceptRate * 100).toFixed(1)
     const topLangs = langs.slice(0, 15)
     const topParticipants = participants.slice(0, 15)
     const chartAvailable = typeof Chart !== 'undefined'
@@ -224,7 +173,7 @@ function renderContestData(id, submissions, silent) {
         <h1>Контест ${id}</h1>
         ${chartWarn}
         <div class="stats">
-          <div class="stat"><div class="stat-label">Посылок</div><div class="stat-value">${submissions.length}</div></div>
+          <div class="stat"><div class="stat-label">Посылок</div><div class="stat-value">${summary.totalSubmissions}</div></div>
           <div class="stat"><div class="stat-label">Участников</div><div class="stat-value">${participants.length}</div></div>
           <div class="stat"><div class="stat-label">Принято</div><div class="stat-value">${accepted}</div></div>
           <div class="stat"><div class="stat-label">Accept rate</div><div class="stat-value">${acceptRate}%</div></div>
@@ -303,8 +252,8 @@ function renderContestData(id, submissions, silent) {
             <table>
               <thead><tr><th>#</th><th>Название</th><th>Rating</th><th>Попыток</th><th>Решено</th><th>Solve rate</th></tr></thead>
               <tbody>
-                ${Object.entries(problems).sort(([a], [b]) => a.localeCompare(b)).map(([idx, p]) => `
-                  <tr><td class="mono">${idx}</td><td>${escapeHtml(p.name)}</td>
+                ${problems.map(p => `
+                  <tr><td class="mono">${escapeHtml(p.index)}</td><td>${escapeHtml(p.name)}</td>
                   <td class="muted">${p.rating ?? '—'}</td><td>${p.attempts}</td>
                   <td>${p.solved}</td><td>${(p.attempts ? p.solved / p.attempts * 100 : 0).toFixed(1)}%</td></tr>
                 `).join('')}

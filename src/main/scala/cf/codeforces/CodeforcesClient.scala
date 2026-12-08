@@ -9,19 +9,20 @@ import zio.json.*
 import zio.{Duration, Scope, Task, UIO, ZIO, ZLayer}
 
 import cf.configs.CfAuthConfig
+import cf.errors.{
+  ApiFailedError,
+  AppError,
+  CfHttpError,
+  CfParseError,
+  CircuitBreakerOpenError,
+  ContestNotFoundError,
+  TransientCfError,
+}
 import cf.models.{CfApiResponse, CfSubmission}
 import cf.utils.LanguageNormalizer
 
 import nl.vroste.rezilience.CircuitBreaker.CircuitBreakerCallError
 import nl.vroste.rezilience.{CircuitBreaker, RateLimiter as ZioRateLimiter, Retry}
-
-/** Транзиентный сбой запроса к Codeforces: сетевая ошибка, таймаут, HTTP 5xx или HTML-заглушка Cloudflare.
-  *
-  * Такие ошибки участвуют в retry и считаются неудачей для circuit breaker'а. Ошибки API («контест не найден»), parse
-  * error и HTTP 4xx транзиентными не считаются — повторы не применяются.
-  */
-final case class TransientCfError(message: String, cause: Option[Throwable] = None)
-    extends RuntimeException(message, cause.orNull)
 
 /** Клиент для работы с API Codeforces поверх sttp (`java.net.http.HttpClient`).
   *
@@ -61,10 +62,10 @@ class CodeforcesClient(
     execute("contest.status", params).flatMap { json =>
       json.fromJson[CfApiResponse] match {
         case Right(resp) if resp.status == "OK" => ZIO.succeed(resp.result.map(normalizeSubmission))
-        case Right(resp) => ZIO.fail(new RuntimeException(s"API error: ${resp.comment.getOrElse("unknown")}"))
+        case Right(resp) => ZIO.fail(CodeforcesClient.apiError(contestId, resp.comment))
         case Left(err) =>
           ZIO.logError(s"Parse error: $err; body preview: ${json.take(200)}") *>
-            ZIO.fail(new RuntimeException(s"Parse error: $err"))
+            ZIO.fail(CfParseError(err))
       }
     }
   }
@@ -102,27 +103,28 @@ class CodeforcesClient(
               // сообщение исключения sttp содержит полный URI (apiKey/apiSig) — логируем только класс исключения,
               // оригинальный throwable в cause не сохраняем, чтобы секреты не утекли через logErrorCause
               .mapError(e => TransientCfError(s"$method failed: ${e.getClass.getSimpleName}"))
-              .flatMap(response => handleResponse(method, response.code, response.body))
+              .flatMap(response => handleResponse(method, params, response.code, response.body))
         }
       }
     }
 
-  private def handleResponse(method: String, code: StatusCode, body: String): Task[String] =
+  private def handleResponse(
+      method: String,
+      params: Map[String, String],
+      code: StatusCode,
+      body: String,
+  ): Task[String] =
     if (code.isServerError)
       ZIO.logWarning(s"$method returned HTTP ${code.code}: ${body.take(200)}") *>
         ZIO.fail(TransientCfError(s"$method returned HTTP ${code.code}"))
     else if (body.trim.startsWith("<"))
       ZIO.logWarning(s"$method returned HTML (Cloudflare challenge?): ${body.take(200)}") *>
         ZIO.fail(TransientCfError(s"$method returned HTML instead of JSON (Cloudflare challenge?)"))
-    else if (!code.isSuccess)
-      ZIO.fail(new RuntimeException(s"$method returned HTTP ${code.code}: ${body.take(200)}"))
+    else if (!code.isSuccess) ZIO.fail(CodeforcesClient.httpError(method, params, code, body))
     else ZIO.succeed(body)
 
   private def unwrapCircuitBreaker(error: CircuitBreakerCallError[Throwable]): Throwable =
-    error.fold(
-      new RuntimeException("Circuit breaker is open: Codeforces API is unavailable"),
-      identity,
-    )
+    error.fold(CircuitBreakerOpenError(), identity)
 
   private def logRequest(method: String, uri: Uri, params: Map[String, String]): UIO[Unit] =
     if (cfg.logFullUri)
@@ -152,6 +154,33 @@ object CodeforcesClient {
 
   /** Транзиентный сбой — неудача для circuit breaker'а; прочие ошибки не размыкают цепь. */
   private val isTransientFailure: PartialFunction[Throwable, Boolean] = { case _: TransientCfError => true }
+
+  /** Классификация FAILED-ответа API: маркер «контест не найден»/«не существует» в комментарии Codeforces (в т.ч. ключ
+    * не принадлежит менеджеру — API отвечает `Contest with id N not found;asManager: ...`) →
+    * [[cf.errors.ContestNotFoundError]], иначе — [[cf.errors.ApiFailedError]].
+    */
+  private[codeforces] def apiError(contestId: Int, comment: Option[String]): AppError = {
+    val text = comment.getOrElse("unknown")
+    if (List("not found", "does not exist").exists(text.contains)) ContestNotFoundError(contestId)
+    else ApiFailedError(text)
+  }
+
+  /** HTTP-ошибка: Codeforces отдаёт FAILED-ответ с HTTP 400 — тело парсится как [[cf.models.CfApiResponse]] и
+    * классифицируется через [[apiError]] («контест не найден» → `ContestNotFoundError`); не-JSON тело или отсутствие
+    * `contestId` в параметрах → [[cf.errors.CfHttpError]] с превью тела.
+    */
+  private[codeforces] def httpError(
+      method: String,
+      params: Map[String, String],
+      code: StatusCode,
+      body: String,
+  ): AppError = {
+    val comment = body.fromJson[CfApiResponse].toOption.flatMap(_.comment)
+    (params.get("contestId").flatMap(_.toIntOption), comment) match {
+      case (Some(cid), Some(text)) => apiError(cid, Some(text))
+      case _ => CfHttpError(method, code.code, body.take(200))
+    }
+  }
 
   /** Слой клиента: rate limiter — из окружения, retry и circuit breaker — из `cf-api.http-client`. */
   val layer: ZLayer[SttpClient & CfAuthConfig & ZioRateLimiter, Nothing, CodeforcesClient] =
