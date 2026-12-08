@@ -28,7 +28,7 @@ import pureconfig.{ConfigCursor, ConfigReader}
   *
   * Необязательные поля `failure-rate` имеют дефолты, совпадающие с дефолтами rezilience (`0.5`, `1 minute`, `10`);
   * границы значений проверяются на этапе загрузки конфигурации. Неудачными считаются только ошибки, удовлетворяющие
-  * предикату в [[build]] (для клиента Codeforces — только транзиентные, см. `TransientCfError` в `cf.codeforces`).
+  * предикату в [[build]] (для клиента Codeforces — только транзиентные, см. `TransientCfError` в `cf.errors`).
   *
   * Ридер написан вручную: явная диспетчеризация по `type` с понятной ошибкой (в отличие от автоматической coproduct-
   * деривации pureconfig).
@@ -38,8 +38,8 @@ sealed trait CircuitBreakerConfig {
   def resetTimeout: FiniteDuration
 
   /** Построить circuit breaker по конфигурации. Неудачными считаются только ошибки, удовлетворяющие `isFailure` (для
-    * клиента Codeforces — только транзиентные, см. `TransientCfError` в `cf.codeforces`); прочие ошибки не размыкают
-    * цепь и не участвуют в счётчиках. Восстановление — через `reset-timeout`.
+    * клиента Codeforces — только транзиентные, см. `TransientCfError` в `cf.errors`); прочие ошибки не размыкают цепь и
+    * не участвуют в счётчиках. Восстановление — через `reset-timeout`.
     */
   final def build[E](isFailure: PartialFunction[E, Boolean]): ZIO[Scope, Nothing, CircuitBreaker[E]] = {
     val resetPolicy = Schedule.spaced(Duration.fromScala(resetTimeout))

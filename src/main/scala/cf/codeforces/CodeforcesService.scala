@@ -3,6 +3,7 @@ package cf.codeforces
 import zio.{Task, ZIO, ZLayer}
 
 import cf.configs.CfAuthConfig
+import cf.errors.CfPaginationError
 import cf.models.CfSubmission
 
 /** Сервис доступа к данным контестов Codeforces.
@@ -47,7 +48,7 @@ class CodeforcesServiceImpl(api: CodeforcesClient, maxSubmissions: Int) extends 
           val batchIds = batch.map(_.id).toSet
           if (batch.isEmpty) ZIO.succeed(acc.toList)
           else if (nextFrom <= from)
-            ZIO.fail(new RuntimeException(s"Pagination is not advancing (from=$from, batchSize=${batch.size})"))
+            ZIO.fail(CfPaginationError(from, batch.size))
           else if (batchIds.subsetOf(prevBatchIds))
             ZIO
               .logWarning(

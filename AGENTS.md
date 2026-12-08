@@ -43,7 +43,9 @@
     устойчивости (read-таймаут sttp, retry с backoff и circuit breaker через rezilience;
     ретраятся только транзиентные ошибки — `TransientCfError`), в логи уходят только
     безопасные параметры (`apiKey`/`apiSig` маскируются, полный URI — по флагу `log-full-uri`).
-    Политики строятся из `cf-api.http-client` (`CircuitBreakerConfig.build`)
+    Политики строятся из `cf-api.http-client` (`CircuitBreakerConfig.build`); FAILED-ответ «контест не
+    существует» (в т.ч. ключ не принадлежит менеджеру контеста) мапится в типизированную `ContestNotFoundError`
+    (обе ошибки — в пакете `cf.errors`)
   - `CodeforcesService` — бизнес-операции: `loadFullContestData` (пагинация страницами по 1000, аккумулятор на
     `Vector`, остановка при повторе уже полученных посылок и при лимите `cf-api.max-submissions` — защита от аномалий
     API), `fetchRecentStatuses`
@@ -51,9 +53,18 @@
     warmup по `warmupContestIds`, `evictIdle`
 - `cf.configs` — кейс-классы конфигурации (`derives ConfigReader`) + `AppConfig`: приватный слой
   `loadOrThrow` и публичные проекции `*.project(...)` под каждую секцию
-- `cf.models` — модели API (`CfModels.scala`: `CfApiResponse`, `CfSubmission`, ...),
-  `ContestState` (`Map[id -> submission]`, upsert при merge, дедупликация), `ContestEntry`
-- `cf.routes` — `ContestsRoutes` (`GET /api/contests/{id}`), `MetricsRoutes` (`GET /metrics`),
+- `cf.models` — модели API (`CfModels.scala`: `CfApiResponse`, `CfSubmission`, ...), `ContestState`
+  (`Map[id -> submission]`, upsert при merge, дедупликация),
+  `ContestEntry`, `ContestSummary` (DTO сводки + чистая агрегация из `ContestState`)
+- `cf.errors` — доменные ошибки приложения, sealed-иерархия от `AppError` (`cause` — `Option[Throwable]`):
+  `TransientCfError` (транзиентный сбой к Codeforces — ретраится и размыкает circuit breaker),
+  `ContestNotFoundError` (контест не существует / нет доступа менеджера → `404` в роутах), `ApiFailedError` (прочий
+  FAILED-ответ API), `CfHttpError` (HTTP-ошибка с нераспознанным телом), `CfParseError` (невалидный JSON ответа),
+  `CfPaginationError` (аномалия пагинации), `CircuitBreakerOpenError` (открытый circuit breaker); всё, что не
+  `ContestNotFoundError`, роут мапит в `500`. Голых `RuntimeException` в main-коде нет
+- `cf.routes` — `ContestsRoutes` (`GET /api/contests/{id}` — дамп посылок, `GET /api/contests/{id}/summary` —
+  агрегированная сводка из кэша; ошибки единого формата `{"error": ...}` (приватный DTO `ErrorResponse`): 404 — контест
+  не найден, 500 — сбой с `ZIO.logErrorCause`), `MetricsRoutes` (`GET /metrics`),
   `HealthRoutes` (`GET /ping`), `StaticRoutes` (отдача SPA из classpath, защита от path traversal,
   fallback на index.html), `HttpRoutes` — агрегация всех роутов в один `Routes[Any, Response]`,
   при `cors.enabled` оборачивание всего дерева в `Middleware.cors` (см. `CorsConfig`)
@@ -180,6 +191,9 @@ Docker-образ: база `eclipse-temurin:25.0.5_8-jre-noble` (закрепл
 ## Подводные камни
 
 - `CodeforcesClient` считает ответ сбойным, если тело начинается с `<` (HTML от Cloudflare вместо JSON).
+- Codeforces отдаёт FAILED-ответы с HTTP 400 и без поля `result` (у `CfApiResponse.result` дефолт `Nil`);
+  «контест не найден»/«не менеджер» детектится по маркеру `not found` в `comment` — на уровне `handleResponse`
+  (HTTP 400) и в `getStatus`.
 - `LanguageNormalizer.normalize` — цепочка `case` по порядку: ветка `s.contains("D") => "D"` стоит
   ближе к концу и перехватывает любые строки с буквой «D», не пойманные раньше; новые языки
   добавляйте **выше** этой ветки.

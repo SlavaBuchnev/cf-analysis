@@ -5,6 +5,7 @@ import zio.test.{Spec, TestEnvironment, assertTrue}
 import zio.{Scope, ULayer, ZIO}
 
 import cf.codeforces.CodeforcesCache
+import cf.errors.ContestNotFoundError
 import cf.models.ContestState
 import cf.models.Fixtures.submission
 import cf.utils.RoutesSpec
@@ -18,6 +19,7 @@ object ContestsRoutesSpec extends RoutesSpec[CodeforcesCache] {
   def spec: Spec[TestEnvironment & Scope, Any] =
     suite("ContestsRoutesSpec")(
       getContestTests,
+      getSummaryTests,
       unknownRouteTests,
     )
 
@@ -45,11 +47,74 @@ object ContestsRoutesSpec extends RoutesSpec[CodeforcesCache] {
         body == "[]",
       )
     },
-    testWithRoutes("returns 500 when cache lookup fails") { (cache, routes) =>
+    testWithRoutes("returns 404 with error body when contest not found") { (cache, routes) =>
+      cache.get.expects(1).returns(ZIO.fail(ContestNotFoundError(1)))
+      for {
+        response <- runRoute(routes, get("/api/contests/1"))
+        body <- bodyOf(response)
+      } yield assertTrue(
+        response.status == Status.NotFound,
+        body.contains("\"error\""),
+        body.contains("Contest 1 not found"),
+      )
+    },
+    testWithRoutes("returns 500 with error body when cache lookup fails") { (cache, routes) =>
       cache.get.expects(1).returns(ZIO.fail(new RuntimeException("boom")))
       for {
         response <- runRoute(routes, get("/api/contests/1"))
-      } yield assertTrue(response.status == Status.InternalServerError)
+        body <- bodyOf(response)
+      } yield assertTrue(
+        response.status == Status.InternalServerError,
+        body.contains("\"error\""),
+      )
+    },
+  )
+
+  private def getSummaryTests = suite("GET /api/contests/:id/summary")(
+    testWithRoutes("returns 200 with aggregated summary from cache") { (cache, routes) =>
+      cache.get
+        .expects(1)
+        .returnsZIO(
+          ContestState.from(
+            List(
+              submission(id = 1L, verdict = "OK", programmingLanguage = "C++"),
+              submission(id = 2L, verdict = "WRONG_ANSWER", programmingLanguage = "C++"),
+            ),
+          ),
+        )
+      for {
+        response <- runRoute(routes, get("/api/contests/1/summary"))
+        body <- bodyOf(response)
+      } yield assertTrue(
+        response.status == Status.Ok,
+        body.contains("\"contestId\":1"),
+        body.contains("\"totalSubmissions\":2"),
+        body.contains("\"accepted\":1"),
+        body.contains("\"byVerdict\""),
+        body.contains("\"languages\""),
+        body.contains("\"problems\""),
+      )
+    },
+    testWithRoutes("returns 404 with error body when contest not found") { (cache, routes) =>
+      cache.get.expects(1).returns(ZIO.fail(ContestNotFoundError(1)))
+      for {
+        response <- runRoute(routes, get("/api/contests/1/summary"))
+        body <- bodyOf(response)
+      } yield assertTrue(
+        response.status == Status.NotFound,
+        body.contains("\"error\""),
+        body.contains("Contest 1 not found"),
+      )
+    },
+    testWithRoutes("returns 500 with error body when cache lookup fails") { (cache, routes) =>
+      cache.get.expects(1).returns(ZIO.fail(new RuntimeException("boom")))
+      for {
+        response <- runRoute(routes, get("/api/contests/1/summary"))
+        body <- bodyOf(response)
+      } yield assertTrue(
+        response.status == Status.InternalServerError,
+        body.contains("\"error\""),
+      )
     },
   )
 

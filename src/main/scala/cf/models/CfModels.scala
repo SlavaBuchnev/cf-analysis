@@ -13,7 +13,7 @@ import zio.json.{JsonDecoder, JsonEncoder}
   */
 case class CfApiResponse(
     status: String,
-    result: List[CfSubmission],
+    result: List[CfSubmission] = Nil,
     comment: Option[String],
 ) derives JsonDecoder
 
